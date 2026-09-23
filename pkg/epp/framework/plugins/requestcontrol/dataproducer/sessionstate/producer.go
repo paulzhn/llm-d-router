@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	fwkdl "github.com/llm-d/llm-d-router/pkg/epp/framework/interface/datalayer"
@@ -36,18 +37,17 @@ const (
 	defaultEvictionSweepInterval = 5 * time.Minute
 )
 
-// Parameters configures idle session eviction.
+// Parameters configures session state eviction.
 type Parameters struct {
-	// EvictionTTLSeconds is the maximum idle time before session state is removed.
-	// Zero disables eviction.
+	// EvictionTTLSeconds is the maximum time without an access before session state is removed.
 	EvictionTTLSeconds float64 `json:"evictionTtlSeconds,omitempty"`
-	// EvictionSweepSeconds is how often idle session state is scanned.
+	// EvictionSweepSeconds is how often stale session state is scanned.
 	EvictionSweepSeconds float64 `json:"evictionSweepSeconds,omitempty"`
 }
 
 func (p Parameters) validate() error {
-	if p.EvictionTTLSeconds < 0 {
-		return fmt.Errorf("evictionTtlSeconds must be >= 0, got %v", p.EvictionTTLSeconds)
+	if p.EvictionTTLSeconds <= 0 {
+		return fmt.Errorf("evictionTtlSeconds must be > 0, got %v", p.EvictionTTLSeconds)
 	}
 	if p.EvictionSweepSeconds <= 0 {
 		return fmt.Errorf("evictionSweepSeconds must be > 0, got %v", p.EvictionSweepSeconds)
@@ -67,7 +67,8 @@ type Producer struct {
 	typedName fwkplugin.TypedName
 	dk        fwkplugin.DataKey
 
-	registry SessionStateRegistry
+	mu          sync.Mutex
+	pluginState *fwkplugin.PluginState
 
 	evictionTTL           time.Duration
 	evictionSweepInterval time.Duration
@@ -94,9 +95,18 @@ func Factory(name string, rawParameters *json.Decoder, handle fwkplugin.Handle) 
 		evictionTTL:           time.Duration(params.EvictionTTLSeconds * float64(time.Second)),
 		evictionSweepInterval: time.Duration(params.EvictionSweepSeconds * float64(time.Second)),
 	}
-	if handle != nil && p.evictionTTL > 0 {
-		go p.runEviction(handle.Context())
+	ctx := context.Background()
+	if handle != nil {
+		ctx = handle.Context()
+	} else {
+		// A nil handle has no lifecycle for the cleanup goroutine.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		cancel()
 	}
+	p.pluginState = fwkplugin.NewPluginState(ctx,
+		fwkplugin.WithStalenessThreshold(p.evictionTTL),
+		fwkplugin.WithCleanupInterval(p.evictionSweepInterval))
 	return p, nil
 }
 
@@ -127,8 +137,7 @@ func (p *Producer) Produce(_ context.Context, request *fwksched.InferenceRequest
 		return nil
 	}
 
-	state := p.registry.GetState(identity)
-	request.PutAttribute(p.dk, state)
+	request.PutAttribute(p.dk, p.getState(identity))
 	return nil
 }
 
@@ -140,7 +149,7 @@ func (p *Producer) PreRequest(_ context.Context, request *fwksched.InferenceRequ
 		return nil
 	}
 
-	p.registry.RecordDispatch(identity)
+	p.recordDispatch(identity)
 	return nil
 }
 
@@ -160,7 +169,7 @@ func (p *Producer) ResponseBody(
 		return
 	}
 
-	p.registry.RecordResponse(
+	p.recordResponse(
 		identity,
 		response.TerminationCause == requestcontrol.TerminationCauseNatural,
 		int64(response.Usage.PromptTokens),
@@ -174,21 +183,4 @@ func readAgentIdentity(request *fwksched.InferenceRequest) (string, bool) {
 	}
 	identity, ok := fwksched.ReadRequestAttribute[string](request, agentidentity.AgentIdentityKey)
 	return identity, ok && identity != ""
-}
-
-func (p *Producer) runEviction(ctx context.Context) {
-	ticker := time.NewTicker(p.evictionSweepInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			p.evictIdle(time.Now())
-		}
-	}
-}
-
-func (p *Producer) evictIdle(now time.Time) {
-	p.registry.EvictIdle(now, p.evictionTTL)
 }

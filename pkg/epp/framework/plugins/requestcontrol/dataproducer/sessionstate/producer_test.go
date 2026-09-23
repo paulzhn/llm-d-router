@@ -151,15 +151,14 @@ func TestFactoryParameters(t *testing.T) {
 			wantSweep:  1500 * time.Millisecond,
 		},
 		{
-			name:       "zero ttl disables eviction",
-			parameters: json.RawMessage(`{"evictionTtlSeconds":0,"evictionSweepSeconds":10}`),
-			wantTTL:    0,
-			wantSweep:  10 * time.Second,
+			name:            "zero ttl",
+			parameters:      json.RawMessage(`{"evictionTtlSeconds":0,"evictionSweepSeconds":10}`),
+			wantErrContains: "evictionTtlSeconds must be > 0",
 		},
 		{
 			name:            "negative ttl",
 			parameters:      json.RawMessage(`{"evictionTtlSeconds":-1,"evictionSweepSeconds":10}`),
-			wantErrContains: "evictionTtlSeconds must be >= 0",
+			wantErrContains: "evictionTtlSeconds must be > 0",
 		},
 		{
 			name:            "zero sweep",

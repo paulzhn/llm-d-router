@@ -26,8 +26,8 @@ plugins:
 
 | Parameter | Default | Description |
 |---|---:|---|
-| `evictionTtlSeconds` | `3600` | Maximum session idle time before its state is removed. Set to `0` to disable eviction. |
-| `evictionSweepSeconds` | `300` | Interval between idle-state scans. Must be greater than `0`. |
+| `evictionTtlSeconds` | `3600` | Maximum time since the session state was last accessed before it can be removed. Must be greater than `0`. |
+| `evictionSweepSeconds` | `300` | Interval between stale-state scans. Must be greater than `0`. |
 
 ## Produced data
 
@@ -55,6 +55,7 @@ evictions, and internal errors do not contribute to `CompletedRequests` or the
 token totals because their usage may be incomplete. A naturally completed
 response without usage data contributes zero tokens.
 
-State is local to one EPP replica. Idle session state is removed according to
-the configured eviction TTL and sweep interval. Sessions with in-flight
-requests are retained until those requests end.
+State is local to one EPP replica. State is removed after the configured TTL
+without an access, on the next sweep. A request still in flight does not prevent
+its session state from expiring. Accesses during cleanup can race with eviction;
+the next request may then start with empty session history.
